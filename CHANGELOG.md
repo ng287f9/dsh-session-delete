@@ -3,6 +3,22 @@
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.3] - 2026-11-27
+
+按独立可访问性审查的复核意见，修掉 v1.1.2 中「看似补上、实际不生效」的三处：
+
+- **toast 播报不可靠**：原实现每次都新建空 live-region 节点后立即写文本、且超时 `remove()`
+  节点，辅助技术常把它当作区域初始内容而不播报。改为**常驻一个空 `role=status` 节点**，
+  首次写入延后一帧（等 AT 注册完成），超时只清空文本 / 隐藏、绝不移除节点。
+- **「正在删除…」状态同理**：把 `busy && <div role=status>` 改成常驻节点、仅内容随 busy 变化
+  （CSS 用 `:empty{display:none}` 消掉空闲时的空白）。
+- **关闭后焦点丢失**：触发元素（侧边栏菜单项）在删除成功后往往已被卸载，捕获到的
+  `activeElement` 常是 `body` → 焦点丢在 body。卸载时改判 `isConnected`，失效则回退到仍在
+  文档中的稳定容器。
+- **删除中焦点无主**：`busy` 会把「取消 / 删除」按钮置为 disabled，焦点可能落到 body。
+  新增 effect 在 busy 变化时把焦点移到仍可聚焦的 `×` 或对话框容器；Tab 焦点陷阱改用
+  `items.indexOf(active) === -1` 判定（不再用 `contains`，避免把 `tabIndex=-1` 的容器当合法焦点）。
+
 ## [1.1.2] - 2026-11-27
 
 ### 修复

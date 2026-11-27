@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
       ".dsd-close{position:absolute;top:10px;right:12px;width:28px;height:28px;border:0;background:transparent;border-radius:8px;cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:16px;line-height:1}",
       ".dsd-close:hover{background:var(--dsw-alias-interactive-bg-hover)}",
       ".dsd-status{margin-top:12px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}",
+      ".dsd-status:empty{display:none}",
       ".dsd-error{margin-top:12px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}",
       ".dsd-footer{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}",
       ".dsd-btn{min-width:72px;height:34px;padding:0 16px;border-radius:10px;font:inherit;font-size:13px;cursor:pointer;border:1px solid transparent}",
@@ -235,7 +236,9 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
     cancelRefLatest.current = onCancel;
 
     /* 打开时把焦点移进对话框（默认落在「取消」，避免回车误触删除），
-       关闭 / 卸载时把焦点还给打开它的那个元素。 */
+       关闭 / 卸载时把焦点还给打开它的那个元素。触发元素常是侧边栏菜单项，
+       删除成功后行会被刷新卸载，此时它已 isConnected=false：回退到一个
+       仍在文档中的稳定容器，别让键盘用户把焦点丢在 body 上。 */
     react.useEffect(() => {
       if (typeof document === "undefined") return undefined;
       const previouslyFocused = document.activeElement;
@@ -244,11 +247,32 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
         try { focusTarget.focus() } catch { /* ignore */ }
       }
       return () => {
-        if (previouslyFocused && typeof previouslyFocused.focus === "function") {
-          try { previouslyFocused.focus() } catch { /* 元素可能已被删除 */ }
+        const candidates = [
+          previouslyFocused,
+          document.querySelector("[data-dsh-session-delete-toast]"),
+          document.querySelector("main, [role='main'], #root, [data-dsh-root]"),
+          document.body,
+        ];
+        for (const el of candidates) {
+          if (el && el.isConnected !== false && typeof el.focus === "function") {
+            try { el.focus(); return } catch { /* 试下一个 */ }
+          }
         }
       };
     }, []);
+
+    /* busy 变化会把「取消 / 删除」按钮置为 disabled，原焦点元素可能随之
+       失焦落到 body。此时把焦点移到仍可聚焦的 × 或对话框容器，避免焦点无主。 */
+    react.useEffect(() => {
+      if (!busy) return;
+      const active = document.activeElement;
+      const items = focusableIn(dialogRef.current);
+      if (items.length > 0 && items.indexOf(active) === -1) {
+        try { items[0].focus() } catch { /* ignore */ }
+      } else if (items.length === 0 && dialogRef.current && dialogRef.current !== active) {
+        try { dialogRef.current.focus() } catch { /* ignore */ }
+      }
+    }, [busy]);
 
     /* Escape 关闭（busy 时忽略并阻止冒泡，避免连带触发宿主快捷键），
        Tab / Shift+Tab 在对话框内循环，实现 aria-modal 的焦点陷阱。 */
@@ -263,14 +287,22 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
         }
         if (event.key !== "Tab") return;
         const items = focusableIn(dialogRef.current);
-        if (items.length === 0) { event.preventDefault(); return; }
+        if (items.length === 0) {
+          event.preventDefault();
+          try { dialogRef.current && dialogRef.current.focus() } catch { /* ignore */ }
+          return;
+        }
         const first = items[0];
         const last = items[items.length - 1];
         const active = document.activeElement;
-        if (event.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+        const inside = items.indexOf(active) !== -1;
+        /* 用「是否在可聚焦集合里」判定，而非 contains(active)：busy 时焦点
+           可能停在 body 或 dialog 容器（tabIndex=-1），后者虽在 DOM 内却不该
+           被当成合法焦点，否则下一次 Tab 会被原生带出对话框。 */
+        if (event.shiftKey && (active === first || !inside)) {
           event.preventDefault();
           try { last.focus() } catch { /* ignore */ }
-        } else if (!event.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+        } else if (!event.shiftKey && (active === last || !inside)) {
           event.preventDefault();
           try { first.focus() } catch { /* ignore */ }
         }
@@ -300,7 +332,9 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
         h("button", { className: "dsd-close", type: "button", onClick: () => { if (!busy) onCancel() }, "aria-label": t("confirm.cancel") }, "\u00d7"),
         h("h2", { className: "dsd-title" }, t("confirm.title")),
         h("p", { className: "dsd-desc" }, t("confirm.desc")),
-        busy && h("div", { className: "dsd-status", role: "status" }, t("confirm.pending")),
+        /* 常驻的 live region：只在文本变化时播报「正在删除…」。条件挂载
+           会让 AT 把它当初始内容而漏播，所以节点始终存在、仅内容随 busy 变。 */
+        h("div", { className: "dsd-status", role: "status", "aria-live": "polite" }, busy ? t("confirm.pending") : ""),
         error !== null && h("div", { className: "dsd-error", role: "alert" }, t("toast.failed", { message: error })),
         h(
           "div",
@@ -417,26 +451,46 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
       }
     };
 
-    /* 轻量 toast：直接插入 DOM，不依赖宿主的 toast 契约。 */
+    /* 轻量 toast：常驻一个 aria-live 区域，不依赖宿主的 toast 契约。
+       关键：live region 必须先作为空节点常驻 DOM 让辅助技术完成注册，
+       之后的内容变更才会被播报。若每次都「新建空节点→立刻写文本」或
+       超时后 remove() 节点，屏幕阅读器常把它当作区域初始内容而不播报。 */
+    let toastNode = null;
     let toastTimer = null;
+    function toastRegion() {
+      if (toastNode && toastNode.isConnected) return toastNode;
+      toastNode = document.createElement("div");
+      toastNode.dataset.dshSessionDeleteToast = "1";
+      toastNode.setAttribute("role", "status");
+      toastNode.setAttribute("aria-live", "polite");
+      toastNode.setAttribute("aria-atomic", "true");
+      toastNode.style.cssText = "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2100;padding:9px 16px;border-radius:10px;font-size:13px;line-height:20px;color:var(--dsw-alias-toast-label);background:var(--dsw-alias-toast-bg);border:1px solid var(--dsw-alias-border-l3);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-2);pointer-events:none";
+      toastNode.style.display = "none";
+      toastNode.textContent = "";
+      document.body.appendChild(toastNode);
+      return toastNode;
+    }
     function showToast(text) {
       if (typeof document === "undefined" || !document.body) return;
-      let node = document.querySelector("[data-dsh-session-delete-toast]");
-      if (!node) {
-        node = document.createElement("div");
-        node.dataset.dshSessionDeleteToast = "1";
-        /* 屏幕阅读器播报：role=status 隐含 aria-live=polite，显式写全更稳。 */
-        node.setAttribute("role", "status");
-        node.setAttribute("aria-live", "polite");
-        node.setAttribute("aria-atomic", "true");
-        node.style.cssText = "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2100;padding:9px 16px;border-radius:10px;font-size:13px;line-height:20px;color:var(--dsw-alias-toast-label);background:var(--dsw-alias-toast-bg);border:1px solid var(--dsw-alias-border-l3);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-2);pointer-events:none";
-        document.body.appendChild(node);
-      }
-      node.textContent = text;
-      node.style.display = "block";
+      const node = toastRegion();
       if (toastTimer !== null) clearTimeout(toastTimer);
+      node.style.display = "block";
+      /* 首次创建时等一帧再写文本，确保 AT 已把空 live region 注册好。 */
+      const write = () => {
+        if (!node.isConnected) return;
+        node.textContent = text;
+      };
+      const wasEmpty = node.textContent === "";
+      if (wasEmpty && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(write);
+      } else {
+        write();
+      }
       toastTimer = setTimeout(() => {
-        try { node.remove() } catch { /* ignore */ }
+        /* 只清空、不移除节点，保持 live region 常驻以便下次播报。 */
+        node.textContent = "";
+        node.style.display = "none";
+        toastTimer = null;
       }, 2600);
     }
 
