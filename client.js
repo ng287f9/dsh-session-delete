@@ -214,18 +214,70 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
 
   /* ---------------------------------------------------------------- 弹窗 */
 
+  /* 对话框内可聚焦元素的集合（只取未禁用的 button / [tabindex]）。
+     不依赖 offsetParent / getClientRects：对话框可能在 Portal、fixed 遮罩或
+     尚未完成布局的容器里，用可见性判定会把实际可聚焦的按钮误过滤掉。 */
+  function focusableIn(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return [];
+    return [...root.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")]
+      .filter((el) => !el.disabled && el.getAttribute("aria-hidden") !== "true");
+  }
+
   function ConfirmDialog({ request, onCancel, onConfirm }) {
     const t = useT();
     const [busy, setBusy] = react.useState(false);
     const [error, setError] = react.useState(null);
+    const dialogRef = react.useRef(null);
+    const cancelRef = react.useRef(null);
+    /* onCancel 由父级以箭头函数传入，每次渲染都是新引用。用 ref 存最新值，
+       让键盘监听的 effect 只依赖 busy，避免每次渲染都增删监听器。 */
+    const cancelRefLatest = react.useRef(onCancel);
+    cancelRefLatest.current = onCancel;
 
+    /* 打开时把焦点移进对话框（默认落在「取消」，避免回车误触删除），
+       关闭 / 卸载时把焦点还给打开它的那个元素。 */
+    react.useEffect(() => {
+      if (typeof document === "undefined") return undefined;
+      const previouslyFocused = document.activeElement;
+      const focusTarget = cancelRef.current || focusableIn(dialogRef.current)[0] || dialogRef.current;
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        try { focusTarget.focus() } catch { /* ignore */ }
+      }
+      return () => {
+        if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+          try { previouslyFocused.focus() } catch { /* 元素可能已被删除 */ }
+        }
+      };
+    }, []);
+
+    /* Escape 关闭（busy 时忽略并阻止冒泡，避免连带触发宿主快捷键），
+       Tab / Shift+Tab 在对话框内循环，实现 aria-modal 的焦点陷阱。 */
     react.useEffect(() => {
       const onKey = (event) => {
-        if (event.key === "Escape" && !busy) onCancel();
+        if (event.key === "Escape") {
+          if (busy) { event.preventDefault(); event.stopPropagation(); return; }
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRefLatest.current();
+          return;
+        }
+        if (event.key !== "Tab") return;
+        const items = focusableIn(dialogRef.current);
+        if (items.length === 0) { event.preventDefault(); return; }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || !dialogRef.current.contains(active))) {
+          event.preventDefault();
+          try { last.focus() } catch { /* ignore */ }
+        } else if (!event.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+          event.preventDefault();
+          try { first.focus() } catch { /* ignore */ }
+        }
       };
-      document.addEventListener("keydown", onKey);
-      return () => document.removeEventListener("keydown", onKey);
-    }, [busy, onCancel]);
+      document.addEventListener("keydown", onKey, true);
+      return () => document.removeEventListener("keydown", onKey, true);
+    }, [busy]);
 
     const confirm = () => {
       if (busy) return;
@@ -244,7 +296,7 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
       { className: "dsd-mask", role: "presentation", onMouseDown: (event) => { if (event.target === event.currentTarget && !busy) onCancel() } },
       h(
         "div",
-        { className: "dsd-dialog", role: "dialog", "aria-modal": "true", "aria-label": t("confirm.title"), style: { position: "relative" } },
+        { className: "dsd-dialog", role: "dialog", "aria-modal": "true", "aria-label": t("confirm.title"), ref: dialogRef, tabIndex: -1, style: { position: "relative" } },
         h("button", { className: "dsd-close", type: "button", onClick: () => { if (!busy) onCancel() }, "aria-label": t("confirm.cancel") }, "\u00d7"),
         h("h2", { className: "dsd-title" }, t("confirm.title")),
         h("p", { className: "dsd-desc" }, t("confirm.desc")),
@@ -253,7 +305,7 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
         h(
           "div",
           { className: "dsd-footer" },
-          h("button", { className: "dsd-btn ghost", type: "button", disabled: busy, onClick: onCancel }, t("confirm.cancel")),
+          h("button", { className: "dsd-btn ghost", type: "button", ref: cancelRef, disabled: busy, onClick: onCancel }, t("confirm.cancel")),
           h("button", { className: "dsd-btn danger", type: "button", disabled: busy, onClick: confirm }, t("confirm.action")),
         ),
       ),
@@ -373,6 +425,10 @@ window.__ModuleLoader__.load({ id: "dsh-session-delete", factory: (require) => {
       if (!node) {
         node = document.createElement("div");
         node.dataset.dshSessionDeleteToast = "1";
+        /* 屏幕阅读器播报：role=status 隐含 aria-live=polite，显式写全更稳。 */
+        node.setAttribute("role", "status");
+        node.setAttribute("aria-live", "polite");
+        node.setAttribute("aria-atomic", "true");
         node.style.cssText = "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2100;padding:9px 16px;border-radius:10px;font-size:13px;line-height:20px;color:var(--dsw-alias-toast-label);background:var(--dsw-alias-toast-bg);border:1px solid var(--dsw-alias-border-l3);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-2);pointer-events:none";
         document.body.appendChild(node);
       }

@@ -3,6 +3,17 @@
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2] - 2026-11-27
+
+### 修复
+
+- 补齐确认对话框的**键盘与焦点可访问性**（`aria-modal` 之前只是声明，Tab 会跑到背景）：
+  - 打开时把焦点移入对话框，默认落在「取消」按钮上，避免回车误触删除；
+  - `Tab` / `Shift+Tab` 在对话框内可聚焦元素之间循环（焦点陷阱），焦点意外跑到背景时自动拉回；
+  - `Escape` 关闭时 `preventDefault` + `stopPropagation`，不再连带触发宿主快捷键；删除进行中（`busy`）忽略 Escape；
+  - 关闭 / 卸载时把焦点还给打开对话框前聚焦的元素（该元素可能已被卸载，已做保护）。
+- toast 补 `role="status"` / `aria-live="polite"` / `aria-atomic="true"`，屏幕阅读器现在会播报删除结果。
+
 ## [1.1.1] - 2026-11-27
 
 主题修复维护分支（基于上游 [Sakurasign/dsh-session-delete](https://github.com/Sakurasign/dsh-session-delete) v1.1.0）。
